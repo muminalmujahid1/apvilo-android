@@ -31,7 +31,7 @@ jobs:
 
       - name: Add native app-manager plugin
         run: |
-          PKG_DIR=android/app/src/main/java/com/muminalmujahid/aplivo
+          PKG_DIR=android/app/src/main/java/com/muminalmujahid/apvilo
           mkdir -p "$PKG_DIR" android/app/src/main/res/xml
           cp native/MainActivity.java native/AppManagerPlugin.java "$PKG_DIR/"
           cp native/file_paths.xml android/app/src/main/res/xml/file_paths.xml
@@ -59,17 +59,18 @@ jobs:
           ./gradlew assembleDebug
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk aplivo.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk apvilo.apk
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: aplivo-apk
-          path: aplivo.apk
+          name: apvilo-apk
+          path: apvilo.apk
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.run_number }}
-          name: Aplivo APK ${{ github.run_number }}
-          files: aplivo.apk
+          name: Apvilo APK ${{ github.run_number }}
+          files: apvilo.apk
+          
