@@ -1,0 +1,9 @@
+{
+  "appId": "com.muminalmujahid.aplivo",
+  "appName": "Aplivo",
+  "webDir": "www",
+  "server": {
+    "url": "https://muminalmujahid1.github.io/aplivo/",
+    "cleartext": false
+  }
+}
