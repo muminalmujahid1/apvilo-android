@@ -1,5 +1,5 @@
 {
-  "name": "aplivo-android",
+  "name": "apvilo-android",
   "version": "1.0.0",
   "dependencies": {
     "@capacitor/android": "^6.1.0",

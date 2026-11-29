@@ -1,9 +1,9 @@
 {
-  "appId": "com.muminalmujahid.aplivo",
-  "appName": "Aplivo",
+  "appId": "com.muminalmujahid.apvilo",
+  "appName": "APVILO",
   "webDir": "www",
   "server": {
-    "url": "https://muminalmujahid1.github.io/aplivo/",
+    "url": "https://muminalmujahid1.github.io/apvilo/",
     "cleartext": false
   }
 }
