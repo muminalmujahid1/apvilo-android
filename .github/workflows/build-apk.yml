@@ -22,6 +22,20 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      - name: Arrange uploaded files into place
+        run: |
+          mkdir -p native/res/values native/res/mipmap-anydpi-v26 www
+          for f in *__*.png; do
+            d="${f%%__*}"; n="${f#*__}"
+            mkdir -p "native/res/mipmap-$d"
+            cp "$f" "native/res/mipmap-$d/$n"
+          done
+          cp ic_launcher.xml ic_launcher_round.xml native/res/mipmap-anydpi-v26/
+          cp ic_launcher_background.xml native/res/values/
+          cp logo.png native/logo.png
+          cp MainActivity.java AppManagerPlugin.java file_paths.xml patch_manifest.py native/
+          cp index.html www/index.html
+
       - name: Install dependencies
         run: npm install
 
