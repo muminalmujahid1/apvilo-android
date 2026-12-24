@@ -24,3 +24,51 @@ if "androidx.core.content.FileProvider" not in s:
 
 open(path, "w", encoding="utf-8").write(s)
 print(s)
+
+
+# ---------- app icons and splash screen ----------
+import os
+import shutil
+import subprocess
+import sys
+
+res = "android/app/src/main/res"
+if os.path.isdir("native/res"):
+    shutil.copytree("native/res", res, dirs_exist_ok=True)
+    print("App icons copied")
+
+# Splash: white background with the logo, same size as each splash.png the template made
+try:
+    try:
+        from PIL import Image
+    except ImportError:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "pillow"])
+        from PIL import Image
+    logo = Image.open("native/logo.png").convert("RGB")
+    count = 0
+    for folder in os.listdir(res):
+        target = os.path.join(res, folder, "splash.png")
+        if folder.startswith("drawable") and os.path.isfile(target):
+            w, h = Image.open(target).size
+            side = int(min(w, h) * 0.5)
+            canvas = Image.new("RGB", (w, h), "white")
+            canvas.paste(logo.resize((side, side), Image.LANCZOS), ((w - side) // 2, (h - side) // 2))
+            canvas.save(target)
+            count += 1
+    print("Splash screens updated:", count)
+except Exception as error:
+    print("Splash skipped:", error)
+
+
+# ---------- version number ----------
+# Each GitHub build gets a higher version, so APVILO can tell when it is outdated
+run = os.environ.get("GITHUB_RUN_NUMBER", "")
+if run.isdigit():
+    gradle = "android/app/build.gradle"
+    text = open(gradle, encoding="utf-8").read()
+    text, a = re.subn(r"versionCode \d+", "versionCode " + run, text, count=1)
+    text, b = re.subn(r'versionName "[^"]*"', 'versionName "1.0.%s"' % run, text, count=1)
+    if not (a and b):
+        sys.exit("Could not set the version in build.gradle")
+    open(gradle, "w", encoding="utf-8").write(text)
+    print("Version set to 1.0." + run)
