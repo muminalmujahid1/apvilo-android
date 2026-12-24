@@ -58,3 +58,17 @@ try:
     print("Splash screens updated:", count)
 except Exception as error:
     print("Splash skipped:", error)
+
+
+# ---------- version number ----------
+# Each GitHub build gets a higher version, so APVILO can tell when it is outdated
+run = os.environ.get("GITHUB_RUN_NUMBER", "")
+if run.isdigit():
+    gradle = "android/app/build.gradle"
+    text = open(gradle, encoding="utf-8").read()
+    text, a = re.subn(r"versionCode \d+", "versionCode " + run, text, count=1)
+    text, b = re.subn(r'versionName "[^"]*"', 'versionName "1.0.%s"' % run, text, count=1)
+    if not (a and b):
+        sys.exit("Could not set the version in build.gradle")
+    open(gradle, "w", encoding="utf-8").write(text)
+    print("Version set to 1.0." + run)
