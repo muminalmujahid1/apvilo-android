@@ -3,7 +3,8 @@ import re
 path = "android/app/src/main/AndroidManifest.xml"
 s = open(path, encoding="utf-8").read()
 
-perms = ["QUERY_ALL_PACKAGES", "REQUEST_INSTALL_PACKAGES", "REQUEST_DELETE_PACKAGES"]
+perms = ["QUERY_ALL_PACKAGES", "REQUEST_INSTALL_PACKAGES", "REQUEST_DELETE_PACKAGES",
+         "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"]
 add = "".join(
     '    <uses-permission android:name="android.permission.%s" />\n' % p
     for p in perms if p not in s
@@ -21,6 +22,14 @@ if "androidx.core.content.FileProvider" not in s:
         ' android:resource="@xml/file_paths" />\n        </provider>\n'
     )
     s = re.sub(r"(<application[^>]*>)", lambda m: m.group(1) + provider, s, count=1)
+
+# Background check for new versions (update notifications)
+if "UpdateJob" not in s:
+    service = (
+        '    <service android:name="com.muminalmujahid.apvilo.AppManagerPlugin$UpdateJob"'
+        ' android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />\n'
+    )
+    s = s.replace("</application>", service + "    </application>", 1)
 
 open(path, "w", encoding="utf-8").write(s)
 print(s)

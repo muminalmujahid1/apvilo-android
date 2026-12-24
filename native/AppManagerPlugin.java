@@ -4,6 +4,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.app.DownloadManager;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.job.JobInfo;
+import android.app.job.JobParameters;
+import android.app.job.JobScheduler;
+import android.app.job.JobService;
+import android.content.ComponentName;
 import android.database.Cursor;
 import android.os.Environment;
 import android.content.pm.PackageInfo;
@@ -21,11 +30,16 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.ArrayList;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AppManager")
@@ -245,5 +259,184 @@ public class AppManagerPlugin extends Plugin {
     public void cancelDownload(PluginCall call) {
         forget(cleanId(call));
         call.resolve();
+    }
+
+    /* ---------- Settings ---------- */
+
+    private static boolean notificationsOn(Context ctx) {
+        if (Build.VERSION.SDK_INT < 24) return true;
+        return ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
+    }
+
+    @Override
+    public void load() {
+        UpdateJob.schedule(getContext());
+    }
+
+    /** getSettings() -> { canInstall, notifications, version } */
+    @PluginMethod
+    public void getSettings(PluginCall call) {
+        Context ctx = getContext();
+        JSObject ret = new JSObject();
+        ret.put("canInstall", Build.VERSION.SDK_INT < 26 || ctx.getPackageManager().canRequestPackageInstalls());
+        ret.put("notifications", notificationsOn(ctx));
+        ret.put("version", UpdateJob.installedVersion(ctx, ctx.getPackageName()));
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openInstallSettings(PluginCall call) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            Intent settings = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getContext().getPackageName()));
+            settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(settings);
+        }
+        call.resolve();
+    }
+
+    /** Shows Android's permission question, or the settings screen if it cannot be asked again */
+    @PluginMethod
+    public void enableNotifications(PluginCall call) {
+        Context ctx = getContext();
+        if (!notificationsOn(ctx)) {
+            String permission = "android.permission.POST_NOTIFICATIONS";
+            SharedPreferences prefs = UpdateJob.prefs(ctx);
+            if (Build.VERSION.SDK_INT >= 33
+                    && (!prefs.getBoolean("asked", false) || getActivity().shouldShowRequestPermissionRationale(permission))) {
+                prefs.edit().putBoolean("asked", true).apply();
+                getActivity().requestPermissions(new String[] { permission }, 4711);
+            } else if (Build.VERSION.SDK_INT >= 26) {
+                Intent settings = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                settings.putExtra(Settings.EXTRA_APP_PACKAGE, ctx.getPackageName());
+                settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(settings);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void setLanguage(PluginCall call) {
+        UpdateJob.prefs(getContext()).edit().putString("lang", call.getString("lang", "en")).apply();
+        call.resolve();
+    }
+
+    /* ---------- Update notifications, checked a few times a day ---------- */
+    public static class UpdateJob extends JobService {
+
+        private static final int JOB_ID = 4712;
+        private static final String RELEASE =
+                "https://api.github.com/repos/muminalmujahid1/apvilo-android/releases/latest";
+        private static final String STORE = "https://muminappstore.muminalmujahid21.workers.dev/api/apps";
+
+        static SharedPreferences prefs(Context ctx) {
+            return ctx.getSharedPreferences("apvilo_updates", Context.MODE_PRIVATE);
+        }
+
+        static void schedule(Context ctx) {
+            JobScheduler scheduler = (JobScheduler) ctx.getSystemService(Context.JOB_SCHEDULER_SERVICE);
+            for (JobInfo job : scheduler.getAllPendingJobs()) if (job.getId() == JOB_ID) return;
+            scheduler.schedule(new JobInfo.Builder(JOB_ID, new ComponentName(ctx, UpdateJob.class))
+                    .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                    .setPeriodic(6 * 60 * 60 * 1000L)
+                    .setPersisted(true)
+                    .build());
+        }
+
+        static String installedVersion(Context ctx, String pkg) {
+            try {
+                String v = ctx.getPackageManager().getPackageInfo(pkg, 0).versionName;
+                return v == null ? "" : v;
+            } catch (PackageManager.NameNotFoundException e) {
+                return null;
+            }
+        }
+
+        static boolean isNewer(String a, String b) {
+            String[] x = a.split("[.+-]"), y = b.split("[.+-]");
+            for (int i = 0; i < Math.max(x.length, y.length); i++) {
+                long p = number(x, i), q = number(y, i);
+                if (p != q) return p > q;
+            }
+            return false;
+        }
+
+        private static long number(String[] parts, int i) {
+            if (i >= parts.length) return 0;
+            String digits = parts[i].replaceFirst("[^0-9].*", "");
+            return digits.isEmpty() || digits.length() > 18 ? 0 : Long.parseLong(digits);
+        }
+
+        private static String read(String address) throws Exception {
+            HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(20000);
+            try (BufferedReader in = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"))) {
+                StringBuilder body = new StringBuilder();
+                for (String line; (line = in.readLine()) != null; ) body.append(line);
+                return body.toString();
+            } finally {
+                c.disconnect();
+            }
+        }
+
+        @Override
+        public boolean onStartJob(final JobParameters params) {
+            new Thread(() -> {
+                Context ctx = getApplicationContext();
+                if (notificationsOn(ctx)) {
+                    try {
+                        String tag = new JSONObject(read(RELEASE)).optString("tag_name");
+                        if (tag.matches("apk-[0-9]+")) check(ctx, ctx.getPackageName(), "APVILO", "1.0." + tag.substring(4));
+                    } catch (Exception ignored) { }
+                    try {
+                        JSONArray apps = new JSONObject(read(STORE)).getJSONArray("apps");
+                        for (int i = 0; i < apps.length(); i++) {
+                            JSONObject app = apps.getJSONObject(i);
+                            String pkg = app.isNull("package_name") ? "" : app.optString("package_name");
+                            if (pkg.isEmpty() && app.optInt("id") == 7) pkg = "com.davetchat.app";
+                            if (!pkg.isEmpty() && !app.isNull("download_url")) {
+                                check(ctx, pkg, app.optString("name"), app.optString("version"));
+                            }
+                        }
+                    } catch (Exception ignored) { }
+                }
+                jobFinished(params, false);
+            }).start();
+            return true;
+        }
+
+        @Override
+        public boolean onStopJob(JobParameters params) {
+            return true;
+        }
+
+        /** One notification for each new version of an installed app */
+        private void check(Context ctx, String pkg, String name, String latest) {
+            String installed = installedVersion(ctx, pkg);
+            if (installed == null || !isNewer(latest, installed)) return;
+            if (latest.equals(prefs(ctx).getString(pkg, ""))) return;
+
+            NotificationManager manager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            Notification.Builder builder;
+            if (Build.VERSION.SDK_INT >= 26) {
+                manager.createNotificationChannel(new NotificationChannel("updates", "Updates",
+                        NotificationManager.IMPORTANCE_DEFAULT));
+                builder = new Notification.Builder(ctx, "updates");
+            } else {
+                builder = new Notification.Builder(ctx);
+            }
+            boolean bangla = "bn".equals(prefs(ctx).getString("lang", "en"));
+            Intent open = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
+            builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle(name)
+                    .setContentText(bangla ? "নতুন আপডেট এসেছে (v" + latest + ")" : "Update available (v" + latest + ")")
+                    .setContentIntent(PendingIntent.getActivity(ctx, 0, open, flags))
+                    .setAutoCancel(true);
+            manager.notify(pkg.hashCode(), builder.build());
+            prefs(ctx).edit().putString(pkg, latest).apply();
+        }
     }
 }
