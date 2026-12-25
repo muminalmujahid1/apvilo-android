@@ -40,6 +40,19 @@ open(path, "w", encoding="utf-8").write(s)
 print(s)
 
 
+# ---------- not debuggable ----------
+# Still built with assembleDebug and signed with the same key, so updates keep working,
+# but the finished app can no longer be inspected over USB
+gradle_path = "android/app/build.gradle"
+gradle_text = open(gradle_path, encoding="utf-8").read()
+gradle_text, found = re.subn(r"buildTypes\s*\{", "buildTypes {\n        debug { debuggable false }",
+                             gradle_text, count=1)
+if not found:
+    raise SystemExit("Could not find buildTypes in build.gradle")
+open(gradle_path, "w", encoding="utf-8").write(gradle_text)
+print("Debugging turned off")
+
+
 # ---------- app icons and splash screen ----------
 import os
 import shutil

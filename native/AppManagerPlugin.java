@@ -164,12 +164,20 @@ public class AppManagerPlugin extends Plugin {
     private void openInstaller(PluginCall call, String id, JSONObject rec) {
         Context ctx = getContext();
         File file = apkFile(rec);
-        if (!file.exists() || ctx.getPackageManager().getPackageArchiveInfo(file.getPath(), 0) == null) {
+        PackageInfo info = file.exists()
+                ? ctx.getPackageManager().getPackageArchiveInfo(file.getPath(), 0) : null;
+        if (info == null) {
             forget(id);
             call.reject("The downloaded file is damaged", "BAD_FILE");
             return;
         }
-        PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
+        // The APK must be the app that the store listing names
+        String expected = call.getString("packageName", "");
+        if (!expected.isEmpty() && !expected.equals(info.packageName)) {
+            forget(id);
+            call.reject("The downloaded file is a different app", "BAD_FILE");
+            return;
+        }
         try {
             // Through a session APVILO becomes the app's installer, so later updates can be automatic.
             // APVILO itself always asks first, because updating it closes the screen.
