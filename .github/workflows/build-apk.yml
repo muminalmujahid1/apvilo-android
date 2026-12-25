@@ -33,8 +33,6 @@ jobs:
           cp ic_launcher.xml ic_launcher_round.xml native/res/mipmap-anydpi-v26/
           cp ic_launcher_background.xml native/res/values/
           cp logo.png native/logo.png
-          cp MainActivity.java AppManagerPlugin.java file_paths.xml patch_manifest.py native/
-          cp index.html www/index.html
 
       - name: Install dependencies
         run: npm install
@@ -102,4 +100,3 @@ jobs:
           tag_name: apk-${{ github.run_number }}
           name: Apvilo APK ${{ github.run_number }}
           files: apvilo.apk
-          
