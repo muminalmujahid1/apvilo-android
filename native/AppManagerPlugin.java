@@ -12,6 +12,11 @@ import android.app.job.JobInfo;
 import android.app.job.JobParameters;
 import android.app.job.JobScheduler;
 import android.app.job.JobService;
+import android.content.BroadcastReceiver;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.net.ConnectivityManager;
+import android.widget.Toast;
 import android.content.ComponentName;
 import android.database.Cursor;
 import android.os.Environment;
@@ -32,6 +37,11 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -159,11 +169,19 @@ public class AppManagerPlugin extends Plugin {
             call.reject("The downloaded file is damaged", "BAD_FILE");
             return;
         }
-        Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", file);
-        Intent install = new Intent(Intent.ACTION_VIEW);
-        install.setDataAndType(uri, "application/vnd.android.package-archive");
-        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        ctx.startActivity(install);
+        PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
+        try {
+            // Through a session APVILO becomes the app's installer, so later updates can be automatic.
+            // APVILO itself always asks first, because updating it closes the screen.
+            commit(ctx, file, info.packageName, call.getString("title", "APVILO"),
+                    false, !info.packageName.equals(ctx.getPackageName()));
+        } catch (Exception e) {
+            Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", file);
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(uri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(install);
+        }
         JSObject ret = new JSObject();
         ret.put("state", "installer");
         call.resolve(ret);
@@ -212,6 +230,7 @@ public class AppManagerPlugin extends Plugin {
             request.setDescription("APVILO");
             request.setMimeType("application/vnd.android.package-archive");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            if (UpdateJob.prefs(ctx).getBoolean("downloadWifi", false)) request.setAllowedOverMetered(false);
             request.setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, name);
             long dmId = downloads().enqueue(request);
 
@@ -268,9 +287,21 @@ public class AppManagerPlugin extends Plugin {
         return ((NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE)).areNotificationsEnabled();
     }
 
+    static volatile boolean visible = false;
+
     @Override
     public void load() {
-        UpdateJob.schedule(getContext());
+        try { UpdateJob.schedule(getContext()); } catch (Exception ignored) { }
+    }
+
+    @Override
+    protected void handleOnResume() {
+        visible = true;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        visible = false;
     }
 
     /** getSettings() -> { canInstall, notifications, version } */
@@ -281,6 +312,12 @@ public class AppManagerPlugin extends Plugin {
         ret.put("canInstall", Build.VERSION.SDK_INT < 26 || ctx.getPackageManager().canRequestPackageInstalls());
         ret.put("notifications", notificationsOn(ctx));
         ret.put("version", UpdateJob.installedVersion(ctx, ctx.getPackageName()));
+        SharedPreferences prefs = UpdateJob.prefs(ctx);
+        ret.put("autoUpdate", prefs.getBoolean("autoUpdate", true));
+        ret.put("autoWifi", prefs.getBoolean("autoWifi", true));
+        ret.put("downloadWifi", prefs.getBoolean("downloadWifi", false));
+        ret.put("notify", prefs.getBoolean("notify", true));
+        ret.put("autoSupported", Build.VERSION.SDK_INT >= 31);
         call.resolve(ret);
     }
 
@@ -316,13 +353,85 @@ public class AppManagerPlugin extends Plugin {
         call.resolve();
     }
 
+    /** setOption({ name, value }) for the on/off switches in Settings */
+    @PluginMethod
+    public void setOption(PluginCall call) {
+        String name = call.getString("name", "");
+        if (name.matches("autoUpdate|autoWifi|downloadWifi|notify")) {
+            UpdateJob.prefs(getContext()).edit().putBoolean(name, "1".equals(call.getString("value"))).apply();
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void clearDownloads(PluginCall call) {
+        for (String id : new ArrayList<>(records().getAll().keySet())) forget(id);
+        call.resolve();
+    }
+
     @PluginMethod
     public void setLanguage(PluginCall call) {
         UpdateJob.prefs(getContext()).edit().putString("lang", call.getString("lang", "en")).apply();
         call.resolve();
     }
 
-    /* ---------- Update notifications, checked a few times a day ---------- */
+    /* ---------- Installing ---------- */
+
+    static void commit(Context ctx, File apk, String pkg, String label, boolean auto, boolean quiet) throws IOException {
+        PackageInstaller installer = ctx.getPackageManager().getPackageInstaller();
+        PackageInstaller.SessionParams params =
+                new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(pkg);
+        // Android 12+: no question for apps that APVILO installed itself
+        if (quiet && Build.VERSION.SDK_INT >= 31) {
+            params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        }
+        int sessionId = installer.createSession(params);
+        try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+            try (InputStream in = new FileInputStream(apk);
+                 OutputStream out = session.openWrite("app.apk", 0, apk.length())) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
+                session.fsync(out);
+            }
+            Intent result = new Intent(ctx, InstallReceiver.class);
+            result.putExtra("label", label);
+            result.putExtra("auto", auto);
+            int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? 0x02000000 : 0); // mutable
+            session.commit(PendingIntent.getBroadcast(ctx, sessionId, result, flags).getIntentSender());
+        } catch (IOException | RuntimeException e) {
+            installer.abandonSession(sessionId);
+            throw e;
+        }
+    }
+
+    public static class InstallReceiver extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context ctx, Intent intent) {
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            String label = intent.getStringExtra("label");
+            boolean auto = intent.getBooleanExtra("auto", false);
+            boolean bangla = "bn".equals(UpdateJob.prefs(ctx).getString("lang", "en"));
+
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = (Intent) intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                if (confirm == null) return;
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (!auto && visible) ctx.startActivity(confirm);
+                else UpdateJob.post(ctx, label, bangla ? "ইনস্টল করতে এখানে চাপুন" : "Tap to finish installing", confirm);
+            } else if (status == PackageInstaller.STATUS_SUCCESS) {
+                if (auto) UpdateJob.post(ctx, label, bangla ? "আপডেট হয়ে গেছে" : "Updated", null);
+            } else if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+                String reason = status == PackageInstaller.STATUS_FAILURE_CONFLICT
+                        ? (bangla ? "পুরোনো অ্যাপটি মুছে আবার ইনস্টল করুন" : "Uninstall the old app, then install again")
+                        : (bangla ? "ইনস্টল হয়নি" : "Could not install");
+                if (!auto && visible) Toast.makeText(ctx, reason, Toast.LENGTH_LONG).show();
+                else UpdateJob.post(ctx, label, reason, null);
+            }
+        }
+    }
+
+    /* ---------- Automatic updates and notifications, checked a few times a day ---------- */
     public static class UpdateJob extends JobService {
 
         private static final int JOB_ID = 4712;
@@ -385,10 +494,12 @@ public class AppManagerPlugin extends Plugin {
         public boolean onStartJob(final JobParameters params) {
             new Thread(() -> {
                 Context ctx = getApplicationContext();
-                if (notificationsOn(ctx)) {
+                SharedPreferences settings = prefs(ctx);
+                if (settings.getBoolean("autoUpdate", true) || settings.getBoolean("notify", true)) {
                     try {
                         String tag = new JSONObject(read(RELEASE)).optString("tag_name");
-                        if (tag.matches("apk-[0-9]+")) check(ctx, ctx.getPackageName(), "APVILO", "1.0." + tag.substring(4));
+                        if (tag.matches("apk-[0-9]+")) check(ctx, ctx.getPackageName(), "APVILO", "1.0." + tag.substring(4),
+                                "https://github.com/muminalmujahid1/apvilo-android/releases/download/" + tag + "/apvilo.apk");
                     } catch (Exception ignored) { }
                     try {
                         JSONArray apps = new JSONObject(read(STORE)).getJSONArray("apps");
@@ -397,7 +508,7 @@ public class AppManagerPlugin extends Plugin {
                             String pkg = app.isNull("package_name") ? "" : app.optString("package_name");
                             if (pkg.isEmpty() && app.optInt("id") == 7) pkg = "com.davetchat.app";
                             if (!pkg.isEmpty() && !app.isNull("download_url")) {
-                                check(ctx, pkg, app.optString("name"), app.optString("version"));
+                                check(ctx, pkg, app.optString("name"), app.optString("version"), app.optString("download_url"));
                             }
                         }
                     } catch (Exception ignored) { }
@@ -412,12 +523,61 @@ public class AppManagerPlugin extends Plugin {
             return true;
         }
 
-        /** One notification for each new version of an installed app */
-        private void check(Context ctx, String pkg, String name, String latest) {
+        /** Updates an installed app automatically, or tells the user about the new version */
+        private void check(Context ctx, String pkg, String name, String latest, String url) {
             String installed = installedVersion(ctx, pkg);
             if (installed == null || !isNewer(latest, installed)) return;
-            if (latest.equals(prefs(ctx).getString(pkg, ""))) return;
+            SharedPreferences settings = prefs(ctx);
+            boolean self = pkg.equals(ctx.getPackageName());
 
+            boolean auto = Build.VERSION.SDK_INT >= 31
+                    && settings.getBoolean("autoUpdate", true)
+                    && ctx.getPackageManager().canRequestPackageInstalls()
+                    && url.startsWith("https://")
+                    && !(self && visible)
+                    && !(settings.getBoolean("autoWifi", true)
+                        && ((ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE)).isActiveNetworkMetered());
+            if (auto) {
+                if (latest.equals(settings.getString("tried:" + pkg, ""))) return;
+                File file = new File(ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "auto-" + pkg + ".apk");
+                try {
+                    download(url, file);
+                    PackageInfo info = ctx.getPackageManager().getPackageArchiveInfo(file.getPath(), 0);
+                    // only the same app, and only if the file really is newer
+                    if (info != null && pkg.equals(info.packageName) && info.versionName != null
+                            && isNewer(info.versionName, installed)) {
+                        settings.edit().putString("tried:" + pkg, latest).apply();
+                        commit(ctx, file, pkg, name, true, true);
+                        return;
+                    }
+                } catch (Exception ignored) {
+                    return; // try again at the next check
+                } finally {
+                    file.delete();
+                }
+            }
+
+            if (!settings.getBoolean("notify", true) || latest.equals(settings.getString(pkg, ""))) return;
+            boolean bangla = "bn".equals(settings.getString("lang", "en"));
+            post(ctx, name, bangla ? "নতুন আপডেট এসেছে (v" + latest + ")" : "Update available (v" + latest + ")", null);
+            settings.edit().putString(pkg, latest).apply();
+        }
+
+        private static void download(String address, File file) throws Exception {
+            HttpURLConnection c = (HttpURLConnection) new URL(address).openConnection();
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(30000);
+            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(file)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) != -1; ) out.write(buffer, 0, n);
+            } finally {
+                c.disconnect();
+            }
+        }
+
+        /** Shows a notification; tapping it opens "target", or APVILO when target is null */
+        static void post(Context ctx, String title, String text, Intent target) {
+            if (!notificationsOn(ctx)) return;
             NotificationManager manager = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             Notification.Builder builder;
             if (Build.VERSION.SDK_INT >= 26) {
@@ -427,16 +587,16 @@ public class AppManagerPlugin extends Plugin {
             } else {
                 builder = new Notification.Builder(ctx);
             }
-            boolean bangla = "bn".equals(prefs(ctx).getString("lang", "en"));
-            Intent open = ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            Intent open = target != null ? target
+                    : ctx.getPackageManager().getLaunchIntentForPackage(ctx.getPackageName());
+            int id = String.valueOf(title).hashCode();
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 23 ? PendingIntent.FLAG_IMMUTABLE : 0);
             builder.setSmallIcon(android.R.drawable.stat_sys_download_done)
-                    .setContentTitle(name)
-                    .setContentText(bangla ? "নতুন আপডেট এসেছে (v" + latest + ")" : "Update available (v" + latest + ")")
-                    .setContentIntent(PendingIntent.getActivity(ctx, 0, open, flags))
+                    .setContentTitle(title)
+                    .setContentText(text)
+                    .setContentIntent(PendingIntent.getActivity(ctx, id, open, flags))
                     .setAutoCancel(true);
-            manager.notify(pkg.hashCode(), builder.build());
-            prefs(ctx).edit().putString(pkg, latest).apply();
+            manager.notify(id, builder.build());
         }
     }
 }

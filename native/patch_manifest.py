@@ -4,7 +4,8 @@ path = "android/app/src/main/AndroidManifest.xml"
 s = open(path, encoding="utf-8").read()
 
 perms = ["QUERY_ALL_PACKAGES", "REQUEST_INSTALL_PACKAGES", "REQUEST_DELETE_PACKAGES",
-         "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED"]
+         "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED",
+         "ACCESS_NETWORK_STATE", "UPDATE_PACKAGES_WITHOUT_USER_ACTION"]
 add = "".join(
     '    <uses-permission android:name="android.permission.%s" />\n' % p
     for p in perms if p not in s
@@ -29,7 +30,11 @@ if "UpdateJob" not in s:
         '    <service android:name="com.muminalmujahid.apvilo.AppManagerPlugin$UpdateJob"'
         ' android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />\n'
     )
-    s = s.replace("</application>", service + "    </application>", 1)
+    receiver = (
+        '    <receiver android:name="com.muminalmujahid.apvilo.AppManagerPlugin$InstallReceiver"'
+        ' android:exported="false" />\n'
+    )
+    s = s.replace("</application>", service + receiver + "    </application>", 1)
 
 open(path, "w", encoding="utf-8").write(s)
 print(s)
