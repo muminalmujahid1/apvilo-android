@@ -43,7 +43,7 @@ jobs:
 
       - name: Add native app-manager plugin
         run: |
-          PKG_DIR=android/app/src/main/java/com/muminalmujahid/apvilo
+          PKG_DIR=android/app/src/main/java/shop/apvilo/app
           mkdir -p "$PKG_DIR" android/app/src/main/res/xml
           cp native/MainActivity.java native/AppManagerPlugin.java "$PKG_DIR/"
           cp native/file_paths.xml android/app/src/main/res/xml/file_paths.xml
@@ -99,4 +99,5 @@ jobs:
         with:
           tag_name: apk-${{ github.run_number }}
           name: Apvilo APK ${{ github.run_number }}
+          body: "package: shop.apvilo.app"
           files: apvilo.apk
