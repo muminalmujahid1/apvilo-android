@@ -1,4 +1,4 @@
-package com.muminalmujahid.apvilo;
+package shop.apvilo.app;
 
 import android.os.Bundle;
 import android.webkit.WebView;

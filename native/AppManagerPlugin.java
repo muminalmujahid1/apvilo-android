@@ -1,4 +1,4 @@
-package com.muminalmujahid.apvilo;
+package shop.apvilo.app;
 
 import android.content.Context;
 import android.content.Intent;
@@ -317,6 +317,7 @@ public class AppManagerPlugin extends Plugin {
     public void getSettings(PluginCall call) {
         Context ctx = getContext();
         JSObject ret = new JSObject();
+        ret.put("package", ctx.getPackageName());
         ret.put("canInstall", Build.VERSION.SDK_INT < 26 || ctx.getPackageManager().canRequestPackageInstalls());
         ret.put("notifications", notificationsOn(ctx));
         ret.put("version", UpdateJob.installedVersion(ctx, ctx.getPackageName()));
@@ -444,8 +445,8 @@ public class AppManagerPlugin extends Plugin {
 
         private static final int JOB_ID = 4712;
         private static final String RELEASE =
-                "https://api.github.com/repos/muminalmujahid1/apvilo-android/releases/latest";
-        private static final String STORE = "https://muminappstore.muminalmujahid21.workers.dev/api/apps";
+                "https://api.apvilo.shop/api/self";
+        private static final String STORE = "https://api.apvilo.shop/api/apps";
 
         static SharedPreferences prefs(Context ctx) {
             return ctx.getSharedPreferences("apvilo_updates", Context.MODE_PRIVATE);
@@ -505,9 +506,9 @@ public class AppManagerPlugin extends Plugin {
                 SharedPreferences settings = prefs(ctx);
                 if (settings.getBoolean("autoUpdate", true) || settings.getBoolean("notify", true)) {
                     try {
-                        String tag = new JSONObject(read(RELEASE)).optString("tag_name");
+                        String tag = new JSONObject(read(RELEASE)).optString("tag");
                         if (tag.matches("apk-[0-9]+")) check(ctx, ctx.getPackageName(), "APVILO", "1.0." + tag.substring(4),
-                                "https://github.com/muminalmujahid1/apvilo-android/releases/download/" + tag + "/apvilo.apk");
+                                "https://api.apvilo.shop/dl/apvilo.apk?v=" + tag);
                     } catch (Exception ignored) { }
                     try {
                         JSONArray apps = new JSONObject(read(STORE)).getJSONArray("apps");

@@ -27,11 +27,11 @@ if "androidx.core.content.FileProvider" not in s:
 # Background check for new versions (update notifications)
 if "UpdateJob" not in s:
     service = (
-        '    <service android:name="com.muminalmujahid.apvilo.AppManagerPlugin$UpdateJob"'
+        '    <service android:name="shop.apvilo.app.AppManagerPlugin$UpdateJob"'
         ' android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />\n'
     )
     receiver = (
-        '    <receiver android:name="com.muminalmujahid.apvilo.AppManagerPlugin$InstallReceiver"'
+        '    <receiver android:name="shop.apvilo.app.AppManagerPlugin$InstallReceiver"'
         ' android:exported="false" />\n'
     )
     s = s.replace("</application>", service + receiver + "    </application>", 1)
